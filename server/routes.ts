@@ -1,0 +1,564 @@
+import type { Express } from "express";
+import { createServer, type Server } from "http";
+import { storage, useDbStorage } from "./storage";
+import { insertReviewSchema, insertMerchSignupSchema, insertProductSchema, insertBookingSchema, insertCompetitionSchema, insertVideoSchema } from "@shared/schema";
+import { initializeDatabase } from "./initialize-db";
+import { ObjectStorageService } from "./objectStorage";
+
+export async function registerRoutes(app: Express): Promise<Server> {
+  // Initialize database tables on startup
+  console.log('=== Starting database initialization ===');
+  const dbConnected = await initializeDatabase();
+  
+  if (dbConnected) {
+    console.log('✅ Database connected - using PostgreSQL storage');
+    useDbStorage();
+  } else {
+    console.log('⚠️ Database failed - using memory storage fallback');
+  }
+  // Get all reviews
+  app.get("/api/reviews", async (req, res) => {
+    try {
+      // Prevent aggressive caching
+      res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+      
+      const reviews = await storage.getReviews();
+      res.json(reviews);
+    } catch (error) {
+      console.error('Error fetching reviews:', error);
+      res.status(500).json({ message: "Failed to fetch reviews" });
+    }
+  });
+
+  // Create a new review
+  app.post("/api/reviews", async (req, res) => {
+    try {
+      const reviewData = insertReviewSchema.parse(req.body);
+      const review = await storage.createReview(reviewData);
+      res.status(201).json(review);
+    } catch (error: any) {
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid review data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to create review" });
+      }
+    }
+  });
+
+  // Admin: Get pending reviews
+  app.get("/api/admin/reviews/pending", async (req, res) => {
+    try {
+      const pendingReviews = await storage.getPendingReviews();
+      res.json(pendingReviews);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch pending reviews" });
+    }
+  });
+
+  // Admin: Approve a review
+  app.post("/api/admin/reviews/:id/approve", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const approvedReview = await storage.approveReview(id);
+      if (approvedReview) {
+        res.json({ message: "Review approved successfully", review: approvedReview });
+      } else {
+        res.status(404).json({ message: "Review not found" });
+      }
+    } catch (error) {
+      res.status(500).json({ message: "Failed to approve review" });
+    }
+  });
+
+  // Admin: Delete a review
+  app.delete("/api/admin/reviews/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const deleted = await storage.deleteReview(id);
+      if (deleted) {
+        res.json({ message: "Review deleted successfully" });
+      } else {
+        res.status(404).json({ message: "Review not found" });
+      }
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete review" });
+    }
+  });
+
+  // Admin: Get all merch signups (email addresses)
+  app.get("/api/admin/merch-signups", async (req, res) => {
+    try {
+      const signups = await storage.getMerchSignups();
+      res.json(signups);
+    } catch (error) {
+      console.error('Error fetching merch signups:', error);
+      res.status(500).json({ message: "Failed to fetch merch signups" });
+    }
+  });
+
+  // Get all products
+  app.get("/api/products", async (req, res) => {
+    try {
+      // Prevent aggressive caching
+      res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+      
+      const products = await storage.getProducts();
+      res.json(products);
+    } catch (error) {
+      console.error('Error fetching products:', error);
+      res.status(500).json({ message: "Failed to fetch products" });
+    }
+  });
+
+  // Get individual product
+  app.get("/api/products/:id", async (req, res) => {
+    try {
+      const product = await storage.getProduct(req.params.id);
+      if (!product) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+      res.json(product);
+    } catch (error) {
+      console.error('Error fetching product:', error);
+      res.status(500).json({ message: "Failed to fetch product" });
+    }
+  });
+
+  // Admin: Get upload URL for product images
+  app.post("/api/admin/upload-url", async (req, res) => {
+    try {
+      console.log('📤 Generating upload URL for product image...');
+      const objectStorageService = new ObjectStorageService();
+      
+      // Check if required environment variables are set
+      const privateDir = process.env.PRIVATE_OBJECT_DIR || 
+                        (process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID ? 
+                         `/${process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID}/.private` : null);
+      
+      if (!privateDir) {
+        console.error('❌ PRIVATE_OBJECT_DIR not configured');
+        return res.status(500).json({ 
+          message: "Object storage not configured. Please set up object storage first." 
+        });
+      }
+      
+      console.log('✅ Private directory:', privateDir);
+      
+      const uploadURL = await objectStorageService.getObjectEntityUploadURL();
+      console.log('✅ Upload URL generated successfully');
+      res.json({ uploadURL });
+    } catch (error: any) {
+      console.error('❌ Error getting upload URL:', error);
+      console.error('Error details:', {
+        message: error.message,
+        stack: error.stack,
+        name: error.name
+      });
+      res.status(500).json({ 
+        message: "Failed to get upload URL",
+        error: error.message 
+      });
+    }
+  });
+
+  // Admin: Serve uploaded images  
+  app.get("/objects/:objectPath(*)", async (req, res) => {
+    try {
+      const objectPath = req.params.objectPath;
+      console.log('🖼️ Serving image:', objectPath);
+      
+      // Get the private object directory from environment
+      const privateDir = process.env.PRIVATE_OBJECT_DIR;
+      if (!privateDir) {
+        return res.status(500).json({ error: "Object storage not configured" });
+      }
+      
+      // Construct full path: /bucket/.private/products/abc123
+      const fullPath = `${privateDir}/${objectPath}`;
+      console.log('🔍 Looking for image at:', fullPath);
+      
+      // Parse the object path to get bucket and object name
+      const pathParts = fullPath.split('/');
+      const bucketName = pathParts[1]; // bucket name
+      const objectName = pathParts.slice(2).join('/'); // everything after bucket
+      
+      console.log('📦 Bucket:', bucketName, 'Object:', objectName);
+      
+      // Import the object storage client
+      const { objectStorageClient } = await import('./objectStorage');
+      const bucket = objectStorageClient.bucket(bucketName);
+      const file = bucket.file(objectName);
+      
+      const [exists] = await file.exists();
+      if (!exists) {
+        console.log('❌ File does not exist');
+        return res.status(404).json({ error: "File not found" });
+      }
+      
+      console.log('✅ Found image, serving:', objectName);
+      
+      // Get file metadata and stream it
+      const [metadata] = await file.getMetadata();
+      res.set({
+        "Content-Type": metadata.contentType || "application/octet-stream",
+        "Content-Length": metadata.size,
+        "Cache-Control": "public, max-age=3600",
+      });
+
+      const stream = file.createReadStream();
+      stream.on("error", (err) => {
+        console.error("Stream error:", err);
+        if (!res.headersSent) {
+          res.status(500).json({ error: "Error streaming file" });
+        }
+      });
+      stream.pipe(res);
+      
+    } catch (error: any) {
+      console.error("❌ Error serving image:", error.message || error);
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Admin: Create product
+  app.post("/api/admin/products", async (req, res) => {
+    try {
+      const productData = insertProductSchema.parse(req.body);
+      const product = await storage.createProduct(productData);
+      res.status(201).json(product);
+    } catch (error: any) {
+      console.error('Error creating product:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid product data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to create product" });
+      }
+    }
+  });
+
+  // Admin: Update product
+  app.put("/api/admin/products/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updateData = insertProductSchema.partial().parse(req.body);
+      const product = await storage.updateProduct(id, updateData);
+      if (product) {
+        res.json(product);
+      } else {
+        res.status(404).json({ message: "Product not found" });
+      }
+    } catch (error: any) {
+      console.error('Error updating product:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid product data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to update product" });
+      }
+    }
+  });
+
+  // Admin: Delete product
+  app.delete("/api/admin/products/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const deleted = await storage.deleteProduct(id);
+      if (deleted) {
+        res.json({ message: "Product deleted successfully" });
+      } else {
+        res.status(404).json({ message: "Product not found" });
+      }
+    } catch (error) {
+      console.error('Error deleting product:', error);
+      res.status(500).json({ message: "Failed to delete product" });
+    }
+  });
+
+  // Create merch signup
+  app.post("/api/merch-signup", async (req, res) => {
+    try {
+      const signupData = insertMerchSignupSchema.parse(req.body);
+      const signup = await storage.createMerchSignup(signupData);
+      res.status(201).json({ message: "Successfully signed up for merch notifications" });
+    } catch (error: any) {
+      console.error('Error creating merch signup:', error);
+      if (error.message === "Email already signed up") {
+        res.status(400).json({ message: "This email is already signed up for notifications" });
+      } else if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid email format", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to sign up for merch notifications" });
+      }
+    }
+  });
+
+  // Get all bookings
+  app.get("/api/bookings", async (req, res) => {
+    try {
+      const bookings = await storage.getBookings();
+      res.json(bookings);
+    } catch (error) {
+      console.error('Error fetching bookings:', error);
+      res.status(500).json({ message: "Failed to fetch bookings" });
+    }
+  });
+
+  // Create a new booking
+  app.post("/api/bookings", async (req, res) => {
+    try {
+      // Convert eventDate string to Date object before validation
+      const requestData = {
+        ...req.body,
+        eventDate: req.body.eventDate ? new Date(req.body.eventDate) : undefined,
+        duration: req.body.duration ? parseInt(req.body.duration) : undefined,
+        budget: req.body.budget ? req.body.budget : undefined,
+      };
+      
+      const bookingData = insertBookingSchema.parse(requestData);
+      const booking = await storage.createBooking(bookingData);
+      res.status(201).json(booking);
+    } catch (error: any) {
+      console.error('Error creating booking:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid booking data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to create booking" });
+      }
+    }
+  });
+
+  // Update booking status
+  app.patch("/api/bookings/:id/status", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { status } = req.body;
+      const updatedBooking = await storage.updateBookingStatus(id, status);
+      if (updatedBooking) {
+        res.json(updatedBooking);
+      } else {
+        res.status(404).json({ message: "Booking not found" });
+      }
+    } catch (error) {
+      console.error('Error updating booking status:', error);
+      res.status(500).json({ message: "Failed to update booking status" });
+    }
+  });
+
+  // Mark bookings as read
+  app.post("/api/bookings/mark-read", async (req, res) => {
+    try {
+      const { ids } = req.body;
+      if (!Array.isArray(ids)) {
+        return res.status(400).json({ message: "ids must be an array" });
+      }
+      const success = await storage.markBookingsAsRead(ids);
+      res.json({ success });
+    } catch (error) {
+      console.error('Error marking bookings as read:', error);
+      res.status(500).json({ message: "Failed to mark bookings as read" });
+    }
+  });
+
+  // Get all competitions
+  app.get("/api/competitions", async (req, res) => {
+    try {
+      const competitions = await storage.getCompetitions();
+      res.json(competitions);
+    } catch (error) {
+      console.error('Error fetching competitions:', error);
+      res.status(500).json({ message: "Failed to fetch competitions" });
+    }
+  });
+
+  // Create a new competition (admin)
+  app.post("/api/admin/competitions", async (req, res) => {
+    try {
+      const competitionData = insertCompetitionSchema.parse(req.body);
+      const competition = await storage.createCompetition(competitionData);
+      res.status(201).json(competition);
+    } catch (error: any) {
+      console.error('Error creating competition:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid competition data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to create competition" });
+      }
+    }
+  });
+
+  // Update competition (admin)
+  app.put("/api/admin/competitions/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const competitionData = insertCompetitionSchema.partial().parse(req.body);
+      const updatedCompetition = await storage.updateCompetition(id, competitionData);
+      if (updatedCompetition) {
+        res.json(updatedCompetition);
+      } else {
+        res.status(404).json({ message: "Competition not found" });
+      }
+    } catch (error: any) {
+      console.error('Error updating competition:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid competition data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to update competition" });
+      }
+    }
+  });
+
+  // Delete competition (admin)
+  app.delete("/api/admin/competitions/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const deleted = await storage.deleteCompetition(id);
+      if (deleted) {
+        res.json({ message: "Competition deleted successfully" });
+      } else {
+        res.status(404).json({ message: "Competition not found" });
+      }
+    } catch (error) {
+      console.error('Error deleting competition:', error);
+      res.status(500).json({ message: "Failed to delete competition" });
+    }
+  });
+
+  // ORIGINAL videos endpoint (kept for compatibility)
+  app.get("/api/videos", async (req, res) => {
+    try {
+      // Force no caching with aggressive headers
+      res.set('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+      res.set('Last-Modified', new Date().toUTCString());
+      
+      console.log('🎥 API /videos called - storage type:', storage.constructor.name);
+      const videos = await storage.getVideos();
+      console.log('🎥 API /videos - fetched', videos.length, 'videos');
+      console.log('🎥 API /videos - first video YouTube ID:', videos[0]?.youtubeId);
+      res.json(videos);
+    } catch (error) {
+      console.error('Error fetching videos:', error);
+      res.status(500).json({ message: "Failed to fetch videos" });
+    }
+  });
+
+  // NUCLEAR CACHE BUSTING - Completely different endpoint
+  app.get("/api/fresh-videos", async (req, res) => {
+    try {
+      // Extreme anti-cache headers
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', 'Thu, 01 Jan 1970 00:00:00 GMT');
+      res.set('Surrogate-Control', 'no-store');
+      res.set('X-Cache-Control', 'no-cache');
+      res.set('ETag', Math.random().toString());
+      res.set('Last-Modified', new Date().toUTCString());
+      
+      console.log('🚀 FRESH VIDEOS API called - storage type:', storage.constructor.name);
+      const videos = await storage.getVideos();
+      console.log('🚀 FRESH VIDEOS - fetched', videos.length, 'videos');
+      console.log('🚀 FRESH VIDEOS - first video YouTube ID:', videos[0]?.youtubeId);
+      console.log('🚀 FRESH VIDEOS - returning:', videos.map(v => ({id: v.id, title: v.title, youtubeId: v.youtubeId})));
+      res.json(videos);
+    } catch (error) {
+      console.error('Error fetching fresh videos:', error);
+      res.status(500).json({ message: "Failed to fetch fresh videos" });
+    }
+  });
+
+  // Create a new video (admin)
+  app.post("/api/admin/videos", async (req, res) => {
+    try {
+      const videoData = insertVideoSchema.parse(req.body);
+      const video = await storage.createVideo(videoData);
+      res.status(201).json(video);
+    } catch (error: any) {
+      console.error('Error creating video:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid video data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to create video" });
+      }
+    }
+  });
+
+  // Update video (admin)
+  app.put("/api/admin/videos/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const videoData = insertVideoSchema.partial().parse(req.body);
+      const updatedVideo = await storage.updateVideo(id, videoData);
+      if (updatedVideo) {
+        res.json(updatedVideo);
+      } else {
+        res.status(404).json({ message: "Video not found" });
+      }
+    } catch (error: any) {
+      console.error('Error updating video:', error);
+      if (error.name === "ZodError") {
+        res.status(400).json({ message: "Invalid video data", errors: error.errors });
+      } else {
+        res.status(500).json({ message: "Failed to update video" });
+      }
+    }
+  });
+
+  // Delete video (admin)
+  app.delete("/api/admin/videos/:id", async (req, res) => {
+    try {
+      const { id } = req.params;
+      const deleted = await storage.deleteVideo(id);
+      if (deleted) {
+        res.json({ message: "Video deleted successfully" });
+      } else {
+        res.status(404).json({ message: "Video not found" });
+      }
+    } catch (error) {
+      console.error('Error deleting video:', error);
+      res.status(500).json({ message: "Failed to delete video" });
+    }
+  });
+
+  // Download fixed project archive (rebuilds on-demand)
+  app.get("/download-fixed", async (req, res) => {
+    try {
+      const { execSync } = await import('child_process');
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+      const filename = `rewd-portfolio-${timestamp}.tar.gz`;
+      const filePath = `/tmp/${filename}`;
+      
+      console.log('Building fresh deployment package...');
+      
+      execSync(
+        `cd /home/runner/\${REPL_SLUG} && tar -czf ${filePath} --exclude='node_modules' --exclude='.git' --exclude='dist' --exclude='.replit' --exclude='.config' --exclude='replit.nix' --exclude='.upm' --exclude='attached_assets' --exclude='/tmp' .`,
+        { shell: '/bin/bash' }
+      );
+      
+      console.log(`Package created: ${filename}`);
+      
+      res.set({
+        'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+        'Pragma': 'no-cache',
+        'Expires': '0'
+      });
+      
+      res.download(filePath, filename, (err) => {
+        if (err) {
+          console.error('Error downloading file:', err);
+          res.status(500).send('Error downloading file');
+        }
+        execSync(`rm -f ${filePath}`);
+      });
+    } catch (error) {
+      console.error('Error building package:', error);
+      res.status(500).send('Error building deployment package');
+    }
+  });
+
+  const httpServer = createServer(app);
+  return httpServer;
+}

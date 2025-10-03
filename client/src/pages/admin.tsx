@@ -1,0 +1,1195 @@
+import React, { useState, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { insertProductSchema } from "@shared/schema";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { Star, Check, X, Trash2, LogOut, Mail, Copy, Plus, Edit2, Package } from "lucide-react";
+import type { Review, MerchSignup, Product, InsertProduct, Booking } from "@shared/schema";
+import AdminLogin from "@/components/admin-login";
+
+const APP_VERSION = "2.1.0"; // Updated: URL-based product images for Render.com
+
+export default function AdminPage() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
+  // Check authentication status on mount
+  useEffect(() => {
+    const authStatus = localStorage.getItem('admin_authenticated');
+    setIsAuthenticated(authStatus === 'true');
+  }, []);
+
+  // ALL HOOKS MUST BE CALLED BEFORE ANY CONDITIONAL RETURNS
+  const { data: pendingReviews = [], isLoading, error } = useQuery<Review[]>({
+    queryKey: ["/api/admin/reviews/pending"],
+    retry: 1,
+    enabled: isAuthenticated, // Only run query when authenticated
+  });
+
+  const { data: merchSignups = [], isLoading: merchLoading, error: merchError } = useQuery<MerchSignup[]>({
+    queryKey: ["/api/admin/merch-signups"],
+    retry: 1,
+    enabled: isAuthenticated, // Only run query when authenticated
+  });
+
+  const { data: approvedReviews = [], isLoading: approvedLoading, error: approvedError } = useQuery<Review[]>({
+    queryKey: ["/api/reviews"], // This gets approved reviews
+    retry: 1,
+    enabled: isAuthenticated,
+  });
+
+  const { data: products = [], isLoading: productsLoading, error: productsError } = useQuery<Product[]>({
+    queryKey: ["/api/products"],
+    retry: 1,
+    enabled: isAuthenticated,
+  });
+
+  const { data: bookings = [], isLoading: bookingsLoading, error: bookingsError } = useQuery<Booking[]>({
+    queryKey: ["/api/bookings"],
+    retry: 1,
+    enabled: isAuthenticated,
+  });
+
+  // Calculate unread bookings count
+  const unreadBookingsCount = bookings.filter(booking => !booking.isRead).length;
+
+  // Handle query errors
+  useEffect(() => {
+    if (error && isAuthenticated) {
+      console.error('Failed to load pending reviews:', error);
+      toast({
+        title: "Loading Error",
+        description: "Failed to load pending reviews",
+        variant: "destructive",
+      });
+    }
+    if (merchError && isAuthenticated) {
+      console.error('Failed to load merch signups:', merchError);
+      toast({
+        title: "Loading Error",
+        description: "Failed to load merch signups",
+        variant: "destructive",
+      });
+    }
+    if (approvedError && isAuthenticated) {
+      console.error('Failed to load approved reviews:', approvedError);
+      toast({
+        title: "Loading Error", 
+        description: "Failed to load approved reviews",
+        variant: "destructive",
+      });
+    }
+    if (productsError && isAuthenticated) {
+      console.error('Failed to load products:', productsError);
+      toast({
+        title: "Loading Error",
+        description: "Failed to load products",
+        variant: "destructive",
+      });
+    }
+    if (bookingsError && isAuthenticated) {
+      console.error('Failed to load bookings:', bookingsError);
+      toast({
+        title: "Loading Error",
+        description: "Failed to load bookings",
+        variant: "destructive",
+      });
+    }
+  }, [error, merchError, approvedError, productsError, bookingsError, toast, isAuthenticated]);
+
+  const approveMutation = useMutation({
+    mutationFn: async (reviewId: string) => {
+      const response = await apiRequest("POST", `/api/admin/reviews/${reviewId}/approve`);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/reviews/pending"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/reviews"] });
+      toast({
+        title: "Review approved!",
+        description: "The review is now visible to visitors.",
+      });
+    },
+    onError: () => {
+      toast({
+        title: "Error",
+        description: "Failed to approve review",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (reviewId: string) => {
+      const response = await apiRequest("DELETE", `/api/admin/reviews/${reviewId}`);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/reviews/pending"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/reviews"] });
+      toast({
+        title: "Review deleted",
+        description: "The review has been removed.",
+      });
+    },
+    onError: () => {
+      toast({
+        title: "Error",
+        description: "Failed to delete review",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const createProductMutation = useMutation({
+    mutationFn: async (productData: InsertProduct) => {
+      const response = await apiRequest("POST", "/api/admin/products", productData);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/products"] });
+      toast({
+        title: "Success",
+        description: "Product created successfully",
+      });
+    },
+    onError: (error) => {
+      console.error('Error creating product:', error);
+      toast({
+        title: "Error",
+        description: "Failed to create product",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const updateProductMutation = useMutation({
+    mutationFn: async ({ productId, productData }: { productId: string; productData: InsertProduct }) => {
+      const response = await apiRequest("PUT", `/api/admin/products/${productId}`, productData);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/products"] });
+      toast({
+        title: "Success",
+        description: "Product updated successfully",
+      });
+    },
+    onError: (error) => {
+      console.error('Error updating product:', error);
+      toast({
+        title: "Error",
+        description: "Failed to update product",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteProductMutation = useMutation({
+    mutationFn: async (productId: string) => {
+      const response = await apiRequest("DELETE", `/api/admin/products/${productId}`);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/products"] });
+      toast({
+        title: "Success",
+        description: "Product deleted successfully",
+      });
+    },
+    onError: (error) => {
+      console.error('Error deleting product:', error);
+      toast({
+        title: "Error",
+        description: "Failed to delete product",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const updateBookingStatusMutation = useMutation({
+    mutationFn: async ({ bookingId, status }: { bookingId: string; status: string }) => {
+      const response = await apiRequest("PATCH", `/api/bookings/${bookingId}/status`, { status });
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/bookings"] });
+      toast({
+        title: "Success",
+        description: "Booking status updated successfully",
+      });
+    },
+    onError: (error) => {
+      console.error('Error updating booking status:', error);
+      toast({
+        title: "Error",
+        description: "Failed to update booking status",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Auto-mark bookings as read when viewed
+  useEffect(() => {
+    if (isAuthenticated && bookings.length > 0) {
+      const unreadIds = bookings.filter(b => !b.isRead).map(b => b.id);
+      if (unreadIds.length > 0) {
+        // Mark as read after a short delay (so user sees the notification first)
+        const timer = setTimeout(async () => {
+          try {
+            await apiRequest("POST", "/api/bookings/mark-read", { ids: unreadIds });
+            queryClient.invalidateQueries({ queryKey: ["/api/bookings"] });
+          } catch (error) {
+            console.error('Error marking bookings as read:', error);
+            toast({
+              title: "Warning",
+              description: "Failed to mark bookings as read. Please refresh the page.",
+              variant: "destructive",
+            });
+          }
+        }, 2000); // 2 second delay to let user see the badge
+        
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [isAuthenticated, bookings, queryClient, toast]);
+
+  const handleLogin = () => {
+    setIsAuthenticated(true);
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('admin_authenticated');
+    setIsAuthenticated(false);
+    toast({
+      title: "Logged out",
+      description: "You have been logged out of the admin panel.",
+    });
+  };
+
+  // Add debug logging
+  console.log('Admin page state:', {
+    isAuthenticated,
+    isLoading,
+    error: error?.message,
+    pendingReviewsCount: Array.isArray(pendingReviews) ? pendingReviews.length : 0
+  });
+
+  // Show login form if not authenticated
+  if (!isAuthenticated) {
+    return <AdminLogin onLogin={handleLogin} />;
+  }
+
+  const formatDate = (date: Date | string) => {
+    const dateObj = typeof date === 'string' ? new Date(date) : date;
+    return dateObj.toLocaleString();
+  };
+
+  // Handle error state
+  if (error) {
+    return (
+      <div className="min-h-screen bg-background dark:bg-rewd-black py-12">
+        <div className="container mx-auto px-4 max-w-4xl">
+          <h1 className="text-4xl font-bold mb-8 text-center text-red-600">
+            Admin Panel Error
+          </h1>
+          <Card className="mb-6">
+            <CardContent className="p-6">
+              <p className="text-red-600 mb-4">
+                Failed to load admin data: {error.message}
+              </p>
+              <Button 
+                onClick={() => window.location.reload()} 
+                className="bg-rewd-red hover:bg-red-700"
+              >
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+          <div className="text-center">
+            <Button
+              onClick={() => window.location.href = '/'}
+              variant="outline"
+            >
+              Back to Site
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-background dark:bg-rewd-black py-12">
+        <div className="container mx-auto px-4 max-w-4xl">
+          <h1 className="text-4xl font-bold mb-8 text-center">Review Admin</h1>
+          <div className="text-center text-muted-foreground">Loading pending reviews...</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background dark:bg-rewd-black py-12">
+      <div className="container mx-auto px-4 max-w-4xl">
+        <div className="flex justify-between items-center mb-8">
+          <h1 className="text-4xl font-bold text-foreground flex-1 text-center" data-testid="admin-title">
+            Review Admin
+          </h1>
+          <span className="text-sm text-gray-500 bg-gray-100 dark:bg-gray-800 px-3 py-1 rounded-full whitespace-nowrap" data-testid="app-version">
+            v{APP_VERSION}
+          </span>
+        </div>
+        
+        {!Array.isArray(pendingReviews) || pendingReviews.length === 0 ? (
+          <Card data-testid="no-pending-reviews">
+            <CardContent className="p-6 text-center text-gray-500">
+              🎉 No pending reviews! All caught up.
+            </CardContent>
+          </Card>
+        ) : (
+          <>
+            <div className="mb-6 text-center">
+              <span className="bg-rewd-red text-white px-4 py-2 rounded-full font-bold" data-testid="pending-count">
+                {Array.isArray(pendingReviews) ? pendingReviews.length : 0} Pending Review{Array.isArray(pendingReviews) && pendingReviews.length !== 1 ? 's' : ''}
+              </span>
+            </div>
+            
+            <div className="space-y-6">
+              {Array.isArray(pendingReviews) && pendingReviews.map((review: Review) => (
+                <Card key={review.id} className="shadow-lg" data-testid={`pending-review-${review.id}`}>
+                  <CardHeader className="pb-4">
+                    <div className="flex justify-between items-center">
+                      <h3 className="font-bold text-lg" data-testid={`review-name-${review.id}`}>
+                        {review.name}
+                      </h3>
+                      <div className="flex items-center space-x-1" data-testid={`review-rating-${review.id}`}>
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star
+                            key={star}
+                            className={`w-4 h-4 ${
+                              star <= review.rating ? "text-rewd-red fill-current" : "text-gray-300"
+                            }`}
+                          />
+                        ))}
+                        <span className="ml-2 text-sm text-muted-foreground">({review.rating}/5)</span>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-muted-foreground mb-4" data-testid={`review-comment-${review.id}`}>
+                      "{review.comment}"
+                    </p>
+                    
+                    <div className="flex justify-between items-center">
+                      <span className="text-sm text-muted-foreground" data-testid={`review-date-${review.id}`}>
+                        Submitted: {formatDate(review.createdAt)}
+                      </span>
+                      
+                      <div className="flex space-x-3">
+                        <Button
+                          onClick={() => approveMutation.mutate(review.id)}
+                          disabled={approveMutation.isPending}
+                          className="bg-green-600 hover:bg-green-700 text-white"
+                          data-testid={`approve-button-${review.id}`}
+                        >
+                          <Check className="w-4 h-4 mr-2" />
+                          Approve
+                        </Button>
+                        <Button
+                          onClick={() => deleteMutation.mutate(review.id)}
+                          disabled={deleteMutation.isPending}
+                          variant="destructive"
+                          data-testid={`delete-button-${review.id}`}
+                        >
+                          <Trash2 className="w-4 h-4 mr-2" />
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* Products Section */}
+        <div className="mt-16">
+          <div className="flex justify-between items-center mb-8">
+            <h2 className="text-3xl font-bold text-center" data-testid="products-title">
+              📦 Merch Products
+            </h2>
+            <ProductModal onSubmit={createProductMutation.mutate} />
+          </div>
+          
+          {productsLoading ? (
+            <Card data-testid="products-loading">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                Loading products...
+              </CardContent>
+            </Card>
+          ) : !Array.isArray(products) || products.length === 0 ? (
+            <Card data-testid="no-products">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                No products added yet. Add your first merch item!
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {products.map((product: Product) => (
+                <Card key={product.id} className="shadow-lg" data-testid={`product-${product.id}`}>
+                  <CardContent className="p-4">
+                    {product.imageUrl && (
+                      <img 
+                        src={product.imageUrl} 
+                        alt={product.name}
+                        className="w-full h-48 object-cover rounded-lg mb-4"
+                        data-testid={`product-image-${product.id}`}
+                      />
+                    )}
+                    <h3 className="font-bold text-lg mb-2" data-testid={`product-name-${product.id}`}>
+                      {product.name}
+                    </h3>
+                    <p className="text-muted-foreground mb-2" data-testid={`product-description-${product.id}`}>
+                      {product.description}
+                    </p>
+                    <p className="text-xl font-bold text-rewd-red mb-4" data-testid={`product-price-${product.id}`}>
+                      {product.price} {product.currency}
+                    </p>
+                    <div className="flex justify-end space-x-2">
+                      <EditProductModal 
+                        product={product}
+                        onSubmit={(productData) => updateProductMutation.mutate({ productId: product.id, productData })}
+                      />
+                      <Button
+                        onClick={() => deleteProductMutation.mutate(product.id)}
+                        disabled={deleteProductMutation.isPending}
+                        variant="destructive"
+                        size="sm"
+                        data-testid={`delete-product-${product.id}`}
+                      >
+                        <Trash2 className="w-4 h-4 mr-2" />
+                        Delete
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Approved Reviews Section */}
+        <div className="mt-16">
+          <h2 className="text-3xl font-bold mb-8 text-center" data-testid="approved-reviews-title">
+            ✅ Published Reviews
+          </h2>
+          
+          {approvedLoading ? (
+            <Card data-testid="approved-loading">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                Loading published reviews...
+              </CardContent>
+            </Card>
+          ) : !Array.isArray(approvedReviews) || approvedReviews.length === 0 ? (
+            <Card data-testid="no-approved-reviews">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                No published reviews yet.
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="mb-6 text-center">
+                <span className="bg-green-600 text-white px-4 py-2 rounded-full font-bold" data-testid="approved-count">
+                  {approvedReviews.length} Published Review{approvedReviews.length !== 1 ? 's' : ''}
+                </span>
+              </div>
+              
+              <div className="space-y-6">
+                {Array.isArray(approvedReviews) && approvedReviews.map((review: Review) => (
+                  <Card key={review.id} className="shadow-lg" data-testid={`approved-review-${review.id}`}>
+                    <CardHeader className="pb-4">
+                      <div className="flex justify-between items-center">
+                        <h3 className="font-bold text-lg" data-testid={`approved-review-name-${review.id}`}>
+                          {review.name}
+                        </h3>
+                        <div className="text-sm text-muted-foreground">
+                          {formatDate(review.createdAt)}
+                        </div>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="mb-4">
+                        <div className="flex items-center mb-2">
+                          {Array.from({ length: 5 }, (_, i) => (
+                            <Star
+                              key={i}
+                              className={`w-4 h-4 ${
+                                i < review.rating
+                                  ? "text-yellow-400 fill-current"
+                                  : "text-gray-300"
+                              }`}
+                            />
+                          ))}
+                          <span className="ml-2 text-muted-foreground" data-testid={`approved-review-rating-${review.id}`}>
+                            {review.rating}/5
+                          </span>
+                        </div>
+                        <p className="text-foreground" data-testid={`approved-review-message-${review.id}`}>
+                          "{review.comment}"
+                        </p>
+                      </div>
+                      
+                      <div className="flex justify-end space-x-2">
+                        <Button
+                          onClick={() => deleteMutation.mutate(review.id)}
+                          disabled={deleteMutation.isPending}
+                          variant="destructive"
+                          data-testid={`delete-approved-button-${review.id}`}
+                        >
+                          <Trash2 className="w-4 h-4 mr-2" />
+                          Remove from Site
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Merch Signups Section */}
+        <div className="mt-16">
+          <h2 className="text-3xl font-bold mb-8 text-center" data-testid="merch-signups-title">
+            📧 Merch Email List
+          </h2>
+          
+          {merchLoading ? (
+            <Card data-testid="merch-loading">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                Loading email addresses...
+              </CardContent>
+            </Card>
+          ) : !Array.isArray(merchSignups) || merchSignups.length === 0 ? (
+            <Card data-testid="no-merch-signups">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                No email signups yet.
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="mb-6 text-center">
+                <span className="bg-blue-600 text-white px-4 py-2 rounded-full font-bold" data-testid="email-count">
+                  {merchSignups.length} Email{merchSignups.length !== 1 ? 's' : ''} Collected
+                </span>
+              </div>
+              
+              <Card className="shadow-lg" data-testid="email-list">
+                <CardHeader className="pb-4">
+                  <div className="flex justify-between items-center">
+                    <h3 className="font-bold text-lg flex items-center">
+                      <Mail className="w-5 h-5 mr-2" />
+                      Email Addresses
+                    </h3>
+                    <Button
+                      onClick={() => {
+                        const emails = merchSignups.map(signup => signup.email).join(', ');
+                        navigator.clipboard.writeText(emails);
+                        toast({
+                          title: "Copied!",
+                          description: "All email addresses copied to clipboard",
+                        });
+                      }}
+                      variant="outline"
+                      size="sm"
+                      data-testid="copy-all-emails"
+                    >
+                      <Copy className="w-4 h-4 mr-2" />
+                      Copy All
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-0">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {merchSignups.map((signup: MerchSignup, index: number) => (
+                      <div 
+                        key={signup.id} 
+                        className="bg-card p-3 rounded-lg flex items-center justify-between"
+                        data-testid={`email-item-${index}`}
+                      >
+                        <div>
+                          <p className="font-medium text-sm" data-testid={`email-address-${index}`}>
+                            {signup.email}
+                          </p>
+                          <p className="text-xs text-muted-foreground" data-testid={`email-date-${index}`}>
+                            {formatDate(signup.createdAt)}
+                          </p>
+                        </div>
+                        <Button
+                          onClick={() => {
+                            navigator.clipboard.writeText(signup.email);
+                            toast({
+                              title: "Copied!",
+                              description: "Email copied to clipboard",
+                            });
+                          }}
+                          variant="ghost"
+                          size="sm"
+                          data-testid={`copy-email-${index}`}
+                        >
+                          <Copy className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </>
+          )}
+        </div>
+
+        {/* Bookings Section */}
+        <div className="mt-16">
+          <div className="flex justify-center items-center gap-4 mb-8">
+            <h2 className="text-3xl font-bold text-center" data-testid="bookings-title">
+              📅 Booking Requests
+            </h2>
+            {unreadBookingsCount > 0 && (
+              <span className="bg-rewd-red text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse" data-testid="unread-bookings-badge">
+                {unreadBookingsCount} New
+              </span>
+            )}
+          </div>
+          
+          {bookingsLoading ? (
+            <Card data-testid="bookings-loading">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                Loading booking requests...
+              </CardContent>
+            </Card>
+          ) : !Array.isArray(bookings) || bookings.length === 0 ? (
+            <Card data-testid="no-bookings">
+              <CardContent className="p-6 text-center text-muted-foreground">
+                No booking requests yet.
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <div className="mb-6 text-center">
+                <span className="bg-purple-600 text-white px-4 py-2 rounded-full font-bold" data-testid="bookings-count">
+                  {bookings.length} Booking Request{bookings.length !== 1 ? 's' : ''}
+                </span>
+              </div>
+              
+              <div className="space-y-6">
+                {bookings.map((booking: Booking) => (
+                  <Card 
+                    key={booking.id} 
+                    className={`shadow-lg ${!booking.isRead ? 'border-2 border-rewd-red bg-red-50/30' : ''}`}
+                    data-testid={`booking-${booking.id}`}
+                  >
+                    <CardHeader className="pb-4">
+                      <div className="flex justify-between items-center">
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-bold text-lg" data-testid={`booking-name-${booking.id}`}>
+                            {booking.name}
+                          </h3>
+                          {!booking.isRead && (
+                            <span className="bg-rewd-red text-white text-xs px-2 py-1 rounded-full font-bold" data-testid={`new-badge-${booking.id}`}>
+                              NEW
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <span 
+                            className={`px-3 py-1 rounded-full text-sm font-medium ${
+                              booking.status === 'confirmed' 
+                                ? 'bg-green-100 text-green-800' 
+                                : booking.status === 'cancelled'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-yellow-100 text-yellow-800'
+                            }`}
+                            data-testid={`booking-status-${booking.id}`}
+                          >
+                            {booking.status === 'pending' ? 'Pending' : 
+                             booking.status === 'confirmed' ? 'Confirmed' : 'Cancelled'}
+                          </span>
+                        </div>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                        <div>
+                          <p className="text-sm text-muted-foreground font-medium">Contact</p>
+                          <p className="font-medium" data-testid={`booking-email-${booking.id}`}>{booking.email}</p>
+                          {booking.phone && <p className="text-sm text-muted-foreground" data-testid={`booking-phone-${booking.id}`}>{booking.phone}</p>}
+                        </div>
+                        <div>
+                          <p className="text-sm text-muted-foreground font-medium">Event Type</p>
+                          <p className="font-medium capitalize" data-testid={`booking-type-${booking.id}`}>{booking.eventType}</p>
+                        </div>
+                        <div>
+                          <p className="text-sm text-muted-foreground font-medium">Date & Duration</p>
+                          <p className="font-medium" data-testid={`booking-date-${booking.id}`}>{new Date(booking.eventDate).toLocaleDateString()}</p>
+                          <p className="text-sm text-muted-foreground" data-testid={`booking-duration-${booking.id}`}>{booking.duration} minutes</p>
+                        </div>
+                        <div>
+                          <p className="text-sm text-muted-foreground font-medium">Location</p>
+                          <p className="font-medium" data-testid={`booking-location-${booking.id}`}>{booking.location}</p>
+                        </div>
+                      </div>
+                      
+                      {booking.description && (
+                        <div className="mb-4">
+                          <p className="text-sm text-muted-foreground font-medium">Description</p>
+                          <p className="text-foreground" data-testid={`booking-description-${booking.id}`}>"{booking.description}"</p>
+                        </div>
+                      )}
+                      
+                      {booking.budget && (
+                        <div className="mb-4">
+                          <p className="text-sm text-muted-foreground font-medium">Budget</p>
+                          <p className="font-medium text-green-600" data-testid={`booking-budget-${booking.id}`}>{booking.budget} SEK</p>
+                        </div>
+                      )}
+                      
+                      <div className="mb-4">
+                        <p className="text-sm text-muted-foreground font-medium">Submitted</p>
+                        <p className="text-muted-foreground" data-testid={`booking-created-${booking.id}`}>{formatDate(booking.createdAt)}</p>
+                      </div>
+                      
+                      <div className="flex justify-end space-x-2">
+                        {booking.status === 'pending' && (
+                          <>
+                            <Button
+                              onClick={() => updateBookingStatusMutation.mutate({ bookingId: booking.id, status: 'confirmed' })}
+                              disabled={updateBookingStatusMutation.isPending}
+                              className="bg-green-600 hover:bg-green-700"
+                              data-testid={`confirm-booking-${booking.id}`}
+                            >
+                              <Check className="w-4 h-4 mr-2" />
+                              Confirm
+                            </Button>
+                            <Button
+                              onClick={() => updateBookingStatusMutation.mutate({ bookingId: booking.id, status: 'cancelled' })}
+                              disabled={updateBookingStatusMutation.isPending}
+                              variant="destructive"
+                              data-testid={`cancel-booking-${booking.id}`}
+                            >
+                              <X className="w-4 h-4 mr-2" />
+                              Cancel
+                            </Button>
+                          </>
+                        )}
+                        {booking.status === 'confirmed' && (
+                          <Button
+                            onClick={() => updateBookingStatusMutation.mutate({ bookingId: booking.id, status: 'cancelled' })}
+                            disabled={updateBookingStatusMutation.isPending}
+                            variant="destructive"
+                            data-testid={`cancel-confirmed-booking-${booking.id}`}
+                          >
+                            <X className="w-4 h-4 mr-2" />
+                            Cancel Booking
+                          </Button>
+                        )}
+                        {booking.status === 'cancelled' && (
+                          <Button
+                            onClick={() => updateBookingStatusMutation.mutate({ bookingId: booking.id, status: 'pending' })}
+                            disabled={updateBookingStatusMutation.isPending}
+                            variant="outline"
+                            data-testid={`reopen-booking-${booking.id}`}
+                          >
+                            Reopen
+                          </Button>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+        
+        <div className="mt-12 text-center space-x-4">
+          <Button
+            onClick={() => window.location.href = '/'}
+            variant="outline"
+            className="text-muted-foreground"
+            data-testid="back-to-site-button"
+          >
+            Back to Site
+          </Button>
+          <Button
+            onClick={handleLogout}
+            variant="outline"
+            className="text-red-600 border-red-600 hover:bg-red-50"
+            data-testid="logout-button"
+          >
+            <LogOut className="w-4 h-4 mr-2" />
+            Logout
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ProductModal component for adding new products
+function ProductModal({ onSubmit }: { onSubmit: (productData: InsertProduct) => void }) {
+  const [open, setOpen] = useState(false);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string>("");
+  const { toast } = useToast();
+
+  const form = useForm<InsertProduct>({
+    resolver: zodResolver(insertProductSchema.extend({
+      price: insertProductSchema.shape.price.refine(val => val !== "", {
+        message: "Price is required"
+      })
+    })),
+    defaultValues: {
+      name: "",
+      description: "",
+      price: "99",
+      currency: "SEK",
+      imageUrl: "",
+      available: true,
+      sortOrder: 0,
+    },
+  });
+
+  const onFormSubmit = (data: InsertProduct) => {
+    onSubmit(data);
+    form.reset();
+    setUploadedImageUrl("");
+    setOpen(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button data-testid="add-product-button">
+          <Plus className="w-4 h-4 mr-2" />
+          Add Product
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Add New Product</DialogTitle>
+        </DialogHeader>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onFormSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="name"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Product Name</FormLabel>
+                  <FormControl>
+                    <Input {...field} data-testid="product-name-input" />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="description"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Description</FormLabel>
+                  <FormControl>
+                    <Textarea {...field} rows={3} data-testid="product-description-input" />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className="grid grid-cols-2 gap-4">
+              <FormField
+                control={form.control}
+                name="price"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Price</FormLabel>
+                    <FormControl>
+                      <Input 
+                        type="number" 
+                        step="0.01"
+                        {...field} 
+                        data-testid="product-price-input" 
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="currency"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Currency</FormLabel>
+                    <FormControl>
+                      <Input {...field} data-testid="product-currency-input" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+            <FormField
+              control={form.control}
+              name="sortOrder"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Sort Order</FormLabel>
+                  <FormControl>
+                    <Input 
+                      type="number" 
+                      {...field} 
+                      onChange={(e) => field.onChange(parseInt(e.target.value))}
+                      data-testid="product-sort-input" 
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="imageUrl"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Product Image URL</FormLabel>
+                  <FormControl>
+                    <div className="space-y-2" data-testid="product-image-upload-section">
+                      <Input 
+                        {...field}
+                        value={field.value || ""}
+                        placeholder="https://example.com/image.jpg" 
+                        data-testid="product-image-url-input"
+                        onChange={(e) => {
+                          field.onChange(e);
+                          setUploadedImageUrl(e.target.value);
+                        }}
+                      />
+                      <p className="text-sm text-gray-500">
+                        Enter the URL of your product image (upload to Imgur, Cloudinary, or any image host)
+                      </p>
+                      {uploadedImageUrl && (
+                        <div className="mt-4">
+                          <img 
+                            src={uploadedImageUrl} 
+                            alt="Product preview" 
+                            className="w-32 h-32 object-cover rounded-lg border"
+                            data-testid="uploaded-product-image"
+                            onError={(e) => {
+                              e.currentTarget.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="100" height="100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50%25" y="50%25" fill="%23999" text-anchor="middle" dy=".3em"%3EInvalid URL%3C/text%3E%3C/svg%3E';
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className="flex justify-end space-x-2 pt-4">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" data-testid="save-product-button">
+                Save Product
+              </Button>
+            </div>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// EditProductModal component for editing existing products
+function EditProductModal({ product, onSubmit }: { product: Product; onSubmit: (productData: InsertProduct) => void }) {
+  const [open, setOpen] = useState(false);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string>(product.imageUrl || "");
+  const { toast } = useToast();
+
+  const form = useForm<InsertProduct>({
+    resolver: zodResolver(insertProductSchema),
+    defaultValues: {
+      name: product.name,
+      description: product.description,
+      price: product.price,
+      currency: product.currency,
+      imageUrl: product.imageUrl || "",
+      available: product.available,
+      sortOrder: product.sortOrder,
+    },
+  });
+
+  const onFormSubmit = (data: InsertProduct) => {
+    onSubmit(data);
+    setOpen(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="outline" data-testid={`edit-product-${product.id}`}>
+          <Edit2 className="w-4 h-4 mr-2" />
+          Edit
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Edit Product</DialogTitle>
+        </DialogHeader>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onFormSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="name"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Product Name</FormLabel>
+                  <FormControl>
+                    <Input {...field} data-testid="edit-product-name-input" />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="description"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Description</FormLabel>
+                  <FormControl>
+                    <Textarea {...field} rows={3} data-testid="edit-product-description-input" />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className="grid grid-cols-2 gap-4">
+              <FormField
+                control={form.control}
+                name="price"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Price</FormLabel>
+                    <FormControl>
+                      <Input 
+                        type="number" 
+                        step="0.01"
+                        {...field} 
+                        data-testid="edit-product-price-input" 
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="currency"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Currency</FormLabel>
+                    <FormControl>
+                      <Input {...field} data-testid="edit-product-currency-input" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+            <FormField
+              control={form.control}
+              name="sortOrder"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Sort Order</FormLabel>
+                  <FormControl>
+                    <Input 
+                      type="number" 
+                      {...field} 
+                      onChange={(e) => field.onChange(parseInt(e.target.value))}
+                      data-testid="edit-product-sort-input" 
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="imageUrl"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Product Image URL</FormLabel>
+                  <FormControl>
+                    <div className="space-y-2">
+                      <Input 
+                        {...field}
+                        value={field.value || ""}
+                        placeholder="https://example.com/image.jpg" 
+                        data-testid="edit-product-image-url-input"
+                        onChange={(e) => {
+                          field.onChange(e);
+                          setUploadedImageUrl(e.target.value);
+                        }}
+                      />
+                      <p className="text-sm text-gray-500">
+                        Enter the URL of your product image (upload to Imgur, Cloudinary, or any image host)
+                      </p>
+                      {uploadedImageUrl && (
+                        <div className="mt-4">
+                          <img 
+                            src={uploadedImageUrl} 
+                            alt="Product preview" 
+                            className="w-32 h-32 object-cover rounded-lg border"
+                            data-testid="edit-uploaded-product-image"
+                            onError={(e) => {
+                              e.currentTarget.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="100" height="100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50%25" y="50%25" fill="%23999" text-anchor="middle" dy=".3em"%3EInvalid URL%3C/text%3E%3C/svg%3E';
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className="flex justify-end space-x-2 pt-4">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" data-testid="update-product-button">
+                Update Product
+              </Button>
+            </div>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}

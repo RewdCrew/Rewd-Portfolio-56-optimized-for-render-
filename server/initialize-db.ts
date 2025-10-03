@@ -1,0 +1,205 @@
+import { sql } from 'drizzle-orm';
+import { neon } from '@neondatabase/serverless';
+import { drizzle } from 'drizzle-orm/neon-http';
+import { drizzle as drizzleNode } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+
+export async function initializeDatabase() {
+  if (!process.env.DATABASE_URL) {
+    console.log('DATABASE_URL not found, using memory storage');
+    return false;
+  }
+
+  try {
+    console.log('Initializing database tables...');
+    console.log('Using HTTP-based connection for production...');
+    console.log('NODE_ENV:', process.env.NODE_ENV);
+    
+    // Log DATABASE_URL format (without exposing password)
+    const url = process.env.DATABASE_URL;
+    const maskedUrl = url.replace(/(:)[^:@]+(@)/, '$1****$2');
+    console.log('Database URL format:', maskedUrl);
+    console.log('URL starts with postgresql:', url.startsWith('postgresql://'));
+    console.log('URL contains frankfurt:', url.includes('frankfurt'));
+    
+    // Detect database type and use appropriate client
+    const databaseUrl = process.env.DATABASE_URL;
+    const isRenderPostgres = databaseUrl.includes('render.com') || databaseUrl.includes('frankfurt-postgres');
+    const isNeonPostgres = databaseUrl.includes('neon.tech') || databaseUrl.includes('neon.');
+    
+    let db;
+    if (isRenderPostgres) {
+      // Use node-postgres for Render PostgreSQL
+      console.log('Creating node-postgres client for Render PostgreSQL...');
+      const pool = new Pool({
+        connectionString: databaseUrl,
+        ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
+        max: 20,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 10000,
+        allowExitOnIdle: false,
+      });
+      
+      pool.on('error', (err) => {
+        console.error('Database pool error during initialization:', err);
+      });
+      
+      db = drizzleNode(pool);
+    } else {
+      // Use Neon client for Neon database or default
+      console.log('Creating Neon client...');
+      const sql_client = neon(databaseUrl, {
+        fetchOptions: {
+          cache: 'no-store',
+          timeout: 30000, // 30 second timeout
+        },
+      });
+      db = drizzle(sql_client);
+    }
+    
+    // Test connection first with timeout
+    console.log('Testing database connection...');
+    const testResult = await db.execute(sql`SELECT 1 as test`);
+    console.log('Database connection successful, test result:', testResult);
+    
+    // Create tables if they don't exist
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS reviews (
+        id varchar(255) PRIMARY KEY DEFAULT gen_random_uuid(),
+        name varchar(255) NOT NULL,
+        rating integer NOT NULL,
+        comment text NOT NULL,
+        approved boolean DEFAULT false,
+        created_at timestamp DEFAULT now(),
+        updated_at timestamp DEFAULT now()
+      )
+    `);
+    console.log('Reviews table created/verified');
+    
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS merch_signups (
+        id varchar(255) PRIMARY KEY DEFAULT gen_random_uuid(),
+        email varchar(255) NOT NULL,
+        name varchar(255),
+        created_at timestamp DEFAULT now(),
+        updated_at timestamp DEFAULT now()
+      )
+    `);
+    console.log('Merch signups table created/verified');
+
+    // Create products table
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS products (
+        id varchar(255) PRIMARY KEY DEFAULT gen_random_uuid(),
+        name text NOT NULL,
+        description text NOT NULL,
+        price decimal(10,2) NOT NULL,
+        currency text NOT NULL DEFAULT 'SEK',
+        image_url text,
+        available boolean DEFAULT true NOT NULL,
+        sort_order integer DEFAULT 0 NOT NULL,
+        created_at timestamp DEFAULT now() NOT NULL,
+        updated_at timestamp DEFAULT now() NOT NULL
+      )
+    `);
+    console.log('Products table created/verified');
+
+    // Create bookings table
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS bookings (
+        id varchar(255) PRIMARY KEY DEFAULT gen_random_uuid(),
+        name text NOT NULL,
+        email text NOT NULL,
+        phone text,
+        event_type text NOT NULL,
+        event_date timestamp NOT NULL,
+        duration integer NOT NULL,
+        location text NOT NULL,
+        description text,
+        budget decimal(10,2),
+        status text NOT NULL DEFAULT 'pending',
+        is_read boolean DEFAULT false NOT NULL,
+        created_at timestamp DEFAULT now() NOT NULL
+      )
+    `);
+    console.log('Bookings table created/verified');
+    
+    // Add is_read column if it doesn't exist (for existing databases)
+    await db.execute(sql`
+      DO $$ 
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name='bookings' AND column_name='is_read'
+        ) THEN
+          ALTER TABLE bookings ADD COLUMN is_read boolean DEFAULT false NOT NULL;
+        END IF;
+      END $$;
+    `);
+    console.log('Bookings is_read column verified');
+
+    // Create videos table
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS videos (
+        id varchar(255) PRIMARY KEY DEFAULT gen_random_uuid(),
+        title text NOT NULL,
+        description text,
+        youtube_id text NOT NULL,
+        category text NOT NULL,
+        thumbnail_url text,
+        duration text,
+        featured boolean DEFAULT false NOT NULL,
+        sort_order integer DEFAULT 0 NOT NULL,
+        created_at timestamp DEFAULT now() NOT NULL
+      )
+    `);
+    console.log('Videos table created/verified');
+
+    // Create competitions table
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS competitions (
+        id varchar(255) PRIMARY KEY DEFAULT gen_random_uuid(),
+        title text NOT NULL,
+        location text NOT NULL,
+        date timestamp NOT NULL,
+        result text NOT NULL,
+        description text,
+        video_url text,
+        image_url text,
+        category text NOT NULL,
+        sort_order integer DEFAULT 0 NOT NULL,
+        featured boolean DEFAULT false NOT NULL
+      )
+    `);
+    console.log('Competitions table created/verified');
+    
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS sessions (
+        sid varchar(255) PRIMARY KEY,
+        sess jsonb NOT NULL,
+        expire timestamp NOT NULL
+      )
+    `);
+    console.log('Sessions table created/verified');
+    
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS IDX_session_expire ON sessions(expire)
+    `);
+    console.log('Session index created/verified');
+
+    // Sample data removed - using real video data only
+    console.log('Video table ready for real data');
+    
+    console.log('Database tables initialized successfully');
+    return true;
+  } catch (error) {
+    console.error('Database initialization failed - Full error details:');
+    console.error('Error type:', typeof error);
+    console.error('Error constructor:', error?.constructor?.name);
+    console.error('Error message:', error instanceof Error ? error.message : String(error));
+    console.error('Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+    console.error('Full error object:', JSON.stringify(error, null, 2));
+    console.log('Falling back to memory storage');
+    return false;
+  }
+}

@@ -1,0 +1,279 @@
+import { drizzle } from 'drizzle-orm/neon-http';
+import { drizzle as drizzleNode } from 'drizzle-orm/node-postgres';
+import { neon } from '@neondatabase/serverless';
+import { eq, asc, inArray } from 'drizzle-orm';
+import { randomUUID } from 'crypto';
+import { Pool } from 'pg';
+import { 
+  users, reviews, merchSignups, products, bookings, competitions, videos,
+  type User, type InsertUser, 
+  type Review, type InsertReview, 
+  type MerchSignup, type InsertMerchSignup, 
+  type Product, type InsertProduct,
+  type Booking, type InsertBooking,
+  type Competition, type InsertCompetition,
+  type Video, type InsertVideo
+} from "@shared/schema";
+import { IStorage } from './storage';
+
+export class DbStorage implements IStorage {
+  private db;
+
+  constructor() {
+    if (!process.env.DATABASE_URL) {
+      throw new Error("DATABASE_URL environment variable is required");
+    }
+    
+    // Detect database type and use appropriate client
+    const databaseUrl = process.env.DATABASE_URL;
+    const isRenderPostgres = databaseUrl.includes('render.com') || databaseUrl.includes('frankfurt-postgres');
+    const isNeonPostgres = databaseUrl.includes('neon.tech') || databaseUrl.includes('neon.') || process.env.NODE_ENV === 'development';
+    
+    if (isRenderPostgres) {
+      // Use node-postgres for Render PostgreSQL
+      console.log('🔗 Using node-postgres client for Render PostgreSQL');
+      const pool = new Pool({
+        connectionString: databaseUrl,
+        ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
+        max: 20, // Maximum number of clients in the pool
+        idleTimeoutMillis: 30000, // Close idle clients after 30 seconds
+        connectionTimeoutMillis: 10000, // Return an error after 10 seconds if connection could not be established
+        allowExitOnIdle: false, // Keep pool alive
+      });
+      
+      // Handle pool errors
+      pool.on('error', (err) => {
+        console.error('Unexpected database pool error:', err);
+      });
+      
+      this.db = drizzleNode(pool);
+    } else if (isNeonPostgres) {
+      // Use Neon client for Neon database
+      console.log('🔗 Using Neon client for Neon database');
+      const sql = neon(databaseUrl);
+      this.db = drizzle(sql);
+    } else {
+      // Default to Neon client
+      console.log('🔗 Using default Neon client');
+      const sql = neon(databaseUrl);
+      this.db = drizzle(sql);
+    }
+    
+    // Initialize with sample data if empty
+    this.initializeSampleData();
+  }
+
+  private async initializeSampleData() {
+    try {
+      // Check if we already have data
+      const existingReviews = await this.db.select().from(reviews).limit(1);
+      
+      // Only add sample data if database is empty
+      if (existingReviews.length === 0) {
+        const sampleReviews = [
+          {
+            id: randomUUID(),
+            name: "Marcus Andersson",
+            rating: 5,
+            comment: "REWD is absolutely incredible! His beatbox skills are out of this world. Watching him perform live was an unforgettable experience.",
+            approved: true,
+            createdAt: new Date('2023-12-01'),
+            updatedAt: new Date('2023-12-01')
+          },
+          {
+            id: randomUUID(),
+            name: "Sofia Johansson", 
+            rating: 5,
+            comment: "Best beatboxer in Sweden, hands down! REWD's performances always leave the crowd speechless. Pure talent and dedication.",
+            approved: true,
+            createdAt: new Date('2023-11-28'),
+            updatedAt: new Date('2023-11-28')
+          },
+          {
+            id: randomUUID(),
+            name: "Erik Lindström",
+            rating: 4,
+            comment: "Amazing skills and stage presence. REWD knows how to work the crowd and deliver an unforgettable show every time.",
+            approved: true,
+            createdAt: new Date('2023-11-25'),
+            updatedAt: new Date('2023-11-25')
+          }
+        ];
+        
+        await this.db.insert(reviews).values(sampleReviews);
+      }
+
+      // Product seeding removed - admin can add products manually via admin panel
+    } catch (error) {
+      console.log('Note: Could not initialize sample data (this is normal if data already exists)');
+    }
+  }
+
+  async getUser(id: string): Promise<User | undefined> {
+    const result = await this.db.select().from(users).where(eq(users.id, id)).limit(1);
+    return result[0];
+  }
+
+  async getUserByUsername(username: string): Promise<User | undefined> {
+    const result = await this.db.select().from(users).where(eq(users.username, username)).limit(1);
+    return result[0];
+  }
+
+  async createUser(user: InsertUser): Promise<User> {
+    const result = await this.db.insert(users).values(user).returning();
+    return result[0];
+  }
+
+  async getReviews(): Promise<Review[]> {
+    return await this.db.select().from(reviews)
+      .where(eq(reviews.approved, true))
+      .orderBy(reviews.createdAt);
+  }
+
+  async getPendingReviews(): Promise<Review[]> {
+    return await this.db.select().from(reviews)
+      .where(eq(reviews.approved, false))
+      .orderBy(reviews.createdAt);
+  }
+
+  async createReview(review: InsertReview): Promise<Review> {
+    const result = await this.db.insert(reviews).values(review).returning();
+    return result[0];
+  }
+
+  async approveReview(id: string): Promise<Review | undefined> {
+    const result = await this.db.update(reviews)
+      .set({ approved: true })
+      .where(eq(reviews.id, id))
+      .returning();
+    return result[0];
+  }
+
+  async deleteReview(id: string): Promise<boolean> {
+    const result = await this.db.delete(reviews)
+      .where(eq(reviews.id, id))
+      .returning();
+    return result.length > 0;
+  }
+
+  async getMerchSignups(): Promise<MerchSignup[]> {
+    return await this.db.select().from(merchSignups).orderBy(merchSignups.createdAt);
+  }
+
+  async createMerchSignup(signup: InsertMerchSignup): Promise<MerchSignup> {
+    try {
+      const result = await this.db.insert(merchSignups).values(signup).returning();
+      return result[0];
+    } catch (error: any) {
+      if (error.code === '23505') { // PostgreSQL unique violation
+        throw new Error("Email already signed up");
+      }
+      throw error;
+    }
+  }
+
+  async getProducts(): Promise<Product[]> {
+    return await this.db.select().from(products)
+      .where(eq(products.available, true))
+      .orderBy(asc(products.sortOrder));
+  }
+
+  async getProduct(id: string): Promise<Product | undefined> {
+    const result = await this.db.select().from(products).where(eq(products.id, id)).limit(1);
+    return result[0];
+  }
+
+  async createProduct(insertProduct: InsertProduct): Promise<Product> {
+    const [product] = await this.db
+      .insert(products)
+      .values(insertProduct)
+      .returning();
+    return product;
+  }
+
+  async updateProduct(id: string, updateData: Partial<InsertProduct>): Promise<Product | undefined> {
+    const [updated] = await this.db
+      .update(products)
+      .set({ ...updateData, updatedAt: new Date() })
+      .where(eq(products.id, id))
+      .returning();
+    return updated;
+  }
+
+  async deleteProduct(id: string): Promise<boolean> {
+    const result = await this.db.delete(products).where(eq(products.id, id));
+    return result.rowCount !== null && result.rowCount > 0;
+  }
+
+  // Booking methods
+  async getBookings(): Promise<Booking[]> {
+    return await this.db.select().from(bookings).orderBy(bookings.createdAt);
+  }
+
+  async createBooking(booking: InsertBooking): Promise<Booking> {
+    const result = await this.db.insert(bookings).values(booking).returning();
+    return result[0];
+  }
+
+  async updateBookingStatus(id: string, status: string): Promise<Booking | undefined> {
+    const result = await this.db.update(bookings)
+      .set({ status })
+      .where(eq(bookings.id, id))
+      .returning();
+    return result[0];
+  }
+
+  async markBookingsAsRead(ids: string[]): Promise<boolean> {
+    if (ids.length === 0) return true;
+    await this.db.update(bookings)
+      .set({ isRead: true })
+      .where(inArray(bookings.id, ids));
+    return true;
+  }
+
+  // Competition methods
+  async getCompetitions(): Promise<Competition[]> {
+    return await this.db.select().from(competitions).orderBy(asc(competitions.sortOrder));
+  }
+
+  async createCompetition(competition: InsertCompetition): Promise<Competition> {
+    const result = await this.db.insert(competitions).values(competition).returning();
+    return result[0];
+  }
+
+  async updateCompetition(id: string, updateData: Partial<InsertCompetition>): Promise<Competition | undefined> {
+    const result = await this.db.update(competitions)
+      .set(updateData)
+      .where(eq(competitions.id, id))
+      .returning();
+    return result[0];
+  }
+
+  async deleteCompetition(id: string): Promise<boolean> {
+    const result = await this.db.delete(competitions).where(eq(competitions.id, id));
+    return result.rowCount !== null && result.rowCount > 0;
+  }
+
+  // Video methods
+  async getVideos(): Promise<Video[]> {
+    return await this.db.select().from(videos).orderBy(asc(videos.sortOrder));
+  }
+
+  async createVideo(video: InsertVideo): Promise<Video> {
+    const result = await this.db.insert(videos).values(video).returning();
+    return result[0];
+  }
+
+  async updateVideo(id: string, updateData: Partial<InsertVideo>): Promise<Video | undefined> {
+    const result = await this.db.update(videos)
+      .set(updateData)
+      .where(eq(videos.id, id))
+      .returning();
+    return result[0];
+  }
+
+  async deleteVideo(id: string): Promise<boolean> {
+    const result = await this.db.delete(videos).where(eq(videos.id, id));
+    return result.rowCount !== null && result.rowCount > 0;
+  }
+}
